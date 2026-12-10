@@ -177,3 +177,12 @@ Tests cover parameter preservation, prefix invariance, teacher independence, shi
 - COCO: https://cocodataset.org/#download
 
 External code, data, and pretrained weights retain their respective licenses and access terms. The archive includes only the experiment wrapper, not Meta source or checkpoints or COCO images.
+
+
+## Used cmd
+```bash
+uv run python -m csd.train --repo "../dinov3" --weights "D:/data/dinov3_vits16_pretrain_lvd1689m-08c60483.pth" --coco "D:/images.cocodataset.org" --arch dinov3_vits16 --output runs/csd-s16 --size 224 --epochs 10 --batch-size 32 --accum 2 --workers 4 --lr 1e-5 --amp auto --device cuda:1
+
+uv run python -m csd.viewer --repo "../dinov3" --weights "D:/data/dinov3_vits16_pretrain_lvd1689m-08c60483.pth" --checkpoint "runs/csd-s16/best.pt" --image "D:/images.cocodataset.org/val2017/000000000285.jpg" --arch dinov3_vits16 --size 224 --device cuda:1 --mode compare --hover
+```
+![alt text](DINOv3_patch_viewer.png)
