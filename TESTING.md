@@ -1,7 +1,7 @@
 # Verification record
 
-Environment: Python with PyTorch 2.10.0+cpu, torchvision 0.25.0+cpu and Pillow 12.3.0.
+Appendable RoPE was verified on Windows with Python 3.13, PyTorch 2.10.0+cpu, and torchvision 0.25.0+cpu.
 
-`OMP_NUM_THREADS=1 python -m pytest -q`: 4 passed, 1 skipped (official model test needs external licensed weights).
+`python -m pytest -q` with `DINO_REPO` set to the official upstream checkout, `DINO_WEIGHTS` set to the local ViT-B/16 LVD-1689M weights, and `DINO_ARCH=dinov3_vitb16` passed all 16 tests. Upstream torchmetrics emitted two deprecation warnings.
 
-Verified with a small randomly initialized ViT-like test fixture and synthetic images on CPU. The fixture follows the relevant attention API but is not the official DINOv3 model. The actual upstream attention and transformer source were inspected to target the correct attention path. Official weights, COCO dataset, CUDA training and distributed execution were not available/tested here. Run the real-model integration test and small COCO smoke run before launching full training.
+The official model test verified prefix feature invariance when a second image was appended vertically. The small CPU fixture exercised training, resume, and checkpoint reload in both positional modes. Full COCO training, CUDA, and distributed execution were outside this verification run.

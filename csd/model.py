@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .rope import appendable_rope
+
 
 def _causal_attention(self, qkv, attn_bias=None, rope=None):
     if attn_bias is not None:
@@ -49,13 +51,28 @@ def load_dinov3(repo: str, weights: str, arch: str = "dinov3_vits16") -> nn.Modu
     return model
 
 
+def forward_appendable(model, images, reference_hw=(14, 14)):
+    """Run a full-image DINOv3 forward with fixed-reference patch positions."""
+    patch_size = model.patch_size
+    if images.shape[-2] % patch_size or images.shape[-1] % patch_size:
+        raise ValueError("Image dimensions must be multiples of patch size")
+    x, (height, width) = model.prepare_tokens_with_masks(images)
+    rope = appendable_rope(model.rope_embed, H=height, W=width, reference_hw=reference_hw)
+    for block in model.blocks:
+        x = block(x, rope)
+    return model.norm(x[:, 1 + model.n_storage_tokens:])
+
+
 class PatchEncoder(nn.Module):
     """DDP-friendly forward, excluding CLS and storage/register tokens from loss."""
-    def __init__(self, backbone):
+    def __init__(self, backbone, *, reference_hw=None):
         super().__init__()
         self.backbone = backbone
+        self.reference_hw = tuple(reference_hw) if reference_hw is not None else None
 
     def forward(self, images):
+        if self.reference_hw is not None:
+            return forward_appendable(self.backbone, images, self.reference_hw)
         return self.backbone.forward_features(images)["x_norm_patchtokens"]
 
 
@@ -69,9 +86,14 @@ def make_student(repo, weights, arch, checkpoint=None, causal=True):
     backbone = load_dinov3(repo, weights, arch)
     if causal:
         enable_causal_attention(backbone)
-    model = PatchEncoder(backbone)
+    state = None
+    reference_hw = None
     if checkpoint:
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        if "student" in state:
+            reference_hw = state.get("config", {}).get("reference_hw")
+    model = PatchEncoder(backbone, reference_hw=reference_hw)
+    if state is not None:
         model.load_state_dict(state["student"] if "student" in state else state, strict=True)
     return model
 

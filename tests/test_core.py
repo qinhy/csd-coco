@@ -1,8 +1,9 @@
 from copy import deepcopy
+import pytest
 import torch
 from torch import nn
 from torch.nn import functional as F
-from csd.model import enable_causal_attention, PatchEncoder, next_loss, causal_check
+from csd.model import enable_causal_attention, PatchEncoder, next_loss, causal_check, make_student
 from csd.train import lr_at, main as train_main
 from csd.probe import mean_ap
 from PIL import Image
@@ -20,27 +21,37 @@ class Attention(nn.Module):
         q,k,v=qkv.reshape(b,n,3,self.num_heads,d//self.num_heads).unbind(2)
         q,k,v=(t.transpose(1,2) for t in (q,k,v))
         return F.scaled_dot_product_attention(q,k,v).transpose(1,2).reshape(b,n,d)
-    def forward(self,x):
-        return self.proj(self.compute_attention(self.qkv(x)))
-    def forward_list(self,xs):
-        return [self.forward(x) for x in xs]
+    def forward(self,x,rope=None):
+        return self.proj(self.compute_attention(self.qkv(x), rope=rope))
+    def forward_list(self,xs,rope=None):
+        return [self.forward(x, rope=rope) for x in xs]
 
 
 class Block(nn.Module):
     def __init__(self):
         super().__init__(); self.attn=Attention(); self.norm=nn.LayerNorm(16)
-    def forward(self,x):
-        return x+self.attn.forward_list([self.norm(x)])[0]
+    def forward(self,x,rope=None):
+        return x+self.attn.forward_list([self.norm(x)], rope=rope)[0]
 
 
 class TinyViT(nn.Module):
+    patch_size = 16
+    n_storage_tokens = 4
+
     def __init__(self):
         super().__init__(); self.patch_embed=nn.Conv2d(3,16,16,16)
         self.prefix=nn.Parameter(torch.randn(1,5,16)); self.blocks=nn.ModuleList([Block(),Block()])
         self.norm=nn.LayerNorm(16)
+        self.rope_embed = nn.Module()
+        self.rope_embed.register_buffer("periods", torch.ones(1))
+
+    def prepare_tokens_with_masks(self, im):
+        patches = self.patch_embed(im)
+        x = patches.flatten(2).transpose(1, 2)
+        return torch.cat([self.prefix.expand(len(x), -1, -1), x], 1), patches.shape[-2:]
+
     def forward_features(self,im):
-        x=self.patch_embed(im).flatten(2).transpose(1,2)
-        x=torch.cat([self.prefix.expand(len(x),-1,-1),x],1)
+        x, _ = self.prepare_tokens_with_masks(im)
         for b in self.blocks: x=b(x)
         return {'x_norm_patchtokens':self.norm(x[:,5:])}
 
@@ -76,7 +87,8 @@ def test_schedule_and_ap():
     assert mean_ap(torch.zeros(4,1),torch.tensor([[1.],[0.],[1.],[0.]]))==.5
 
 
-def test_training_and_resume(tmp_path,monkeypatch):
+@pytest.mark.parametrize("reference_hw", [None, (2, 3)])
+def test_training_and_resume(tmp_path,monkeypatch,reference_hw):
     import csd.train as tr
     torch.set_num_threads(1)
     def pair(*args):
@@ -90,8 +102,14 @@ def test_training_and_resume(tmp_path,monkeypatch):
             Image.new('RGB',(40,40),(i*20,100,100)).save(folder/f'{i}.jpg')
     out=tmp_path/'out'
     args=['--coco',str(tmp_path),'--repo','unused','--weights','unused','--output',str(out),'--size','32','--epochs','1','--batch-size','2','--workers','0','--accum','3','--device','cpu','--warmup','0','--no-augment']
+    if reference_hw is not None:
+        args += ['--reference-hw', *map(str, reference_hw)]
     train_main(args)
     ck=torch.load(out/'last.pt',weights_only=True)
     assert ck['epoch']==1 and ck['step']==1 and (out/'best.pt').exists()
     train_main(args+['--resume',str(out/'last.pt')])
     assert len((out/'metrics.jsonl').read_text().splitlines())==2
+    monkeypatch.setattr("csd.model.load_dinov3", lambda *args: TinyViT())
+    model = make_student("unused", "unused", "unused", out / "best.pt")
+    assert model.reference_hw == reference_hw
+    assert model(torch.randn(1, 3, 32, 48)).shape == (1, 6, 16)

@@ -13,7 +13,7 @@
                     cosine(h[:, :-1], y[:, 1:])
 ```
 
-The student is initialized from the teacher. All pretrained parameter names and shapes are preserved. No predictor, LoRA, EMA, new token, reconstruction head, or auxiliary training objective is used. The only architectural change is the attention mask; the only training objective is shifted semantic cosine similarity. This is a **proposed NEPA-inspired distillation variant**, not an official NEPA implementation or a validated published conversion.
+The student is initialized from the teacher. All pretrained parameter names and shapes are preserved. No predictor, LoRA, EMA, new token, reconstruction head, or auxiliary training objective is used. The default student changes the attention mask and trains with shifted semantic cosine similarity. This is a **proposed NEPA-inspired distillation variant**, not an official NEPA implementation or a validated published conversion.
 
 ## 1. Setup
 
@@ -158,7 +158,13 @@ loss = -F.cosine_similarity(h[:, :-1].float(), y[:, 1:].float(), dim=-1).mean()
 
 The model retains RoPE, QKV projection including its masked bias, CLS and storage tokens, MLP and normalization. The student uses raster-order spatial causality. `h_i` sees patch i and its predecessors, and is trained to predict teacher feature `y_(i+1)`. The last student patch does not have a next-patch training target. The bidirectional teacher sees the entire image, so its target can contain unpredictable information. This is valid as a training target but not a causal input. A high cosine alone may reflect common or locally predictable features rather than general semantic intelligence. Compare original, causal mask-only and distilled models on a held-out downstream task. No explicit semantic retention loss is used in the pure baseline.
 
-## 9. Testing
+## 9. Appendable RoPE
+
+Add `--reference-hw 14 14` to `csd-train` to opt into fixed-reference RoPE for the causal student. The two dimensions are in patches. The teacher still uses upstream RoPE and the same shifted distillation objective. Resume with the same reference dimensions. Inference, the probe, and the viewer restore the grid from the training checkpoint's configuration.
+
+The student generates FP32 rotary positions once per full-image forward from DINOv3's existing frequency buffer. At a fixed patch width, vertically extending the input preserves the rotary positions of its existing patches. For positional calculations on separate chunks, pass the number of preceding patch rows as `row_offset` to `csd.rope.appendable_rope`. Full-image forward still evaluates all tokens together.
+
+## 10. Testing
 
 ```bash
 python -m pytest -q
@@ -167,7 +173,7 @@ DINO_REPO="$DINO_REPO" DINO_WEIGHTS="$DINO_WEIGHTS" \
   python -m pytest -q tests/test_real_dino.py
 ```
 
-Tests cover parameter preservation, prefix invariance, teacher independence, shifted loss and stop-gradient, learning-rate schedule, AP computation and a tiny CPU training/checkpoint/resume smoke test. The real model test is skipped without external weights. Full COCO training is not performed by the authoring environment. See `TESTING.md` for the observed test result.
+Tests cover parameter preservation, prefix invariance, teacher independence, shifted loss and stop-gradient, learning-rate schedule, AP computation and a tiny CPU training/checkpoint/resume smoke test. Appendable RoPE tests cover FP32 compatibility on square and rectangular grids, historical position invariance, and chunked positional equivalence. The real model test also compares the causal patch features before and after vertical extension. See `TESTING.md` for observed results.
 
 ## References
 

@@ -27,6 +27,8 @@ def parser():
     p.add_argument('--accum', type=int, default=1)
     p.add_argument('--workers', type=int, default=4)
     p.add_argument('--size', type=int, default=224)
+    p.add_argument('--reference-hw', type=int, nargs=2, metavar=('HEIGHT', 'WIDTH'),
+                   help='Enable fixed-reference student RoPE using this grid in patches')
     p.add_argument('--lr', type=float, default=1e-5)
     p.add_argument('--min-lr', type=float, default=1e-6)
     p.add_argument('--weight-decay', type=float, default=.05)
@@ -98,7 +100,10 @@ def validate(teacher, student, data, device, autocast):
 
 
 def main(argv=None):
-    a = parser().parse_args(argv)
+    p = parser()
+    a = p.parse_args(argv)
+    if a.reference_hw is not None and min(a.reference_hw) <= 0:
+        p.error('--reference-hw dimensions must be positive')
     if a.size < 32 or a.size % 16 or min(a.epochs,a.batch_size,a.accum,a.log_every) < 1 or a.workers < 0 or min(a.train_limit,a.val_limit,a.warmup)<0 or not 0 <= a.min_lr <= a.lr or a.lr <= 0 or a.clip < 0 or a.weight_decay < 0:
         raise ValueError('Invalid hyperparameters; size must be a multiple of 16 and >=32')
     device, rank, world = setup(a.device)
@@ -129,6 +134,8 @@ def run(a, device, rank, world):
         raise ValueError('No full training batch; reduce batch size or increase train-limit')
     updates = math.ceil(n_batches/a.accum)
     teacher, student = make_pair(a.repo, a.weights, a.arch)
+    if a.reference_hw is not None:
+        student.reference_hw = tuple(a.reference_hw)
     teacher.to(device); student.to(device)
     # Validate the patched path before spending training compute. Use FP32.
     if rank == 0:
@@ -146,6 +153,8 @@ def run(a, device, rank, world):
         # Fixed horizon and batch layout are needed for schedule/sampler continuity.
         keys = ['arch','size','epochs','batch_size','accum','seed','lr','min_lr','weight_decay','warmup','clip','train_limit','val_limit','no_augment','world_size','resolved_amp','updates_per_epoch']
         changed = [k for k in keys if config[k]!=state['config'][k]]
+        if config['reference_hw'] != state['config'].get('reference_hw'):
+            changed.append('reference_hw')
         if changed:
             raise ValueError(f'Resume configuration mismatch: {changed}')
         unwrap(student).load_state_dict(state['student'])

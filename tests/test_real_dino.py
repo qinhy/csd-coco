@@ -15,3 +15,11 @@ def test_official_model():
     loss=next_loss(h,y); loss.backward()
     assert all(p.grad is None for p in teacher.parameters())
     assert any(p.grad is not None for p in student.parameters())
+
+    student.eval()
+    student.reference_hw = (4, 4)
+    with torch.no_grad():
+        first = student(x)
+        taller = student(torch.cat((x, torch.randn_like(x)), dim=-2))
+    assert taller.shape[1] == 2 * first.shape[1]
+    torch.testing.assert_close(first, taller[:, :first.shape[1]], atol=2e-4, rtol=2e-4)
