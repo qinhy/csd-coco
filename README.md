@@ -164,7 +164,15 @@ Add `--reference-hw 14 14` to `csd-train` to opt into fixed-reference RoPE for t
 
 The student generates FP32 rotary positions once per full-image forward from DINOv3's existing frequency buffer. At a fixed patch width, vertically extending the input preserves the rotary positions of its existing patches. For positional calculations on separate chunks, pass the number of preceding patch rows as `row_offset` to `csd.rope.appendable_rope`. Full-image forward still evaluates all tokens together.
 
-## 10. Testing
+## 10. Fixed-height training (CSD-C)
+
+Use `--size 224 --reference-hw 14 14 --images-per-sequence 8` to train on stacks of eight independent COCO crops at 224 pixels wide and 1792 pixels tall. The student sees the complete stack in one causal forward with 1,568 patch tokens. The teacher processes crops independently, and the shifted loss excludes transitions between crops.
+
+`--batch-size` counts sequences per device, while `--train-limit` and `--val-limit` count individual images. A batch size of one therefore uses eight crops per forward. Training drops incomplete batches. Validation drops the final incomplete sequence and uses the same crops in both its stacked and single-crop evaluations. `next_cos` selects `best.pt` on stacks. The `single_*` metrics report the 224 × 224 evaluation.
+
+For continued training from CSD-B, add `--init-from runs/csd-s16-appendable/best.pt` and use a new output directory. This initializes the student weights with a fresh optimizer and learning-rate schedule. For a run starting from the official model, omit `--init-from`. To resume CSD-C, repeat its training settings and use `--resume` with its `last.pt`.
+
+## 11. Testing
 
 ```bash
 python -m pytest -q

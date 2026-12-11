@@ -1,10 +1,11 @@
 from copy import deepcopy
+import json
 import pytest
 import torch
 from torch import nn
 from torch.nn import functional as F
 from csd.model import enable_causal_attention, PatchEncoder, next_loss, causal_check, make_student
-from csd.train import lr_at, main as train_main
+from csd.train import lr_at, main as train_main, student_features
 from csd.probe import mean_ap
 from PIL import Image
 
@@ -87,8 +88,22 @@ def test_schedule_and_ap():
     assert mean_ap(torch.zeros(4,1),torch.tensor([[1.],[0.],[1.],[0.]]))==.5
 
 
-@pytest.mark.parametrize("reference_hw", [None, (2, 3)])
-def test_training_and_resume(tmp_path,monkeypatch,reference_hw):
+def test_stacked_features_exclude_crop_boundaries():
+    images = torch.arange(1, 17, dtype=torch.float32).reshape(4, 1, 2, 2)
+    features = student_features(
+        lambda stacked: stacked.flatten(2).transpose(1, 2), images, 2
+    )
+    torch.testing.assert_close(features, images.flatten(2).transpose(1, 2))
+    h = features.expand(-1, -1, 2).clone().requires_grad_()
+    y = torch.zeros_like(h)
+    y[..., 0] = 1
+    next_loss(h, y).backward()
+    assert torch.count_nonzero(h.grad[:, :-1])
+    assert torch.count_nonzero(h.grad[:, -1]) == 0
+
+
+@pytest.mark.parametrize("reference_hw,crops", [(None, 1), ((2, 3), 1), ((2, 3), 2), ((2, 3), 8)])
+def test_training_and_resume(tmp_path,monkeypatch,reference_hw,crops):
     import csd.train as tr
     torch.set_num_threads(1)
     def pair(*args):
@@ -96,19 +111,27 @@ def test_training_and_resume(tmp_path,monkeypatch,reference_hw):
         s=enable_causal_attention(deepcopy(t).requires_grad_(True))
         return PatchEncoder(t),PatchEncoder(s)
     monkeypatch.setattr(tr,'make_pair',pair)
-    for split,n in [('train2017',5),('val2017',3)]:
+    for split,n in [('train2017',4*crops+1),('val2017',crops+1)]:
         folder=tmp_path/split; folder.mkdir()
         for i in range(n):
-            Image.new('RGB',(40,40),(i*20,100,100)).save(folder/f'{i}.jpg')
+            Image.new('RGB',(40,40),(i*20 % 256,100,100)).save(folder/f'{i}.jpg')
     out=tmp_path/'out'
     args=['--coco',str(tmp_path),'--repo','unused','--weights','unused','--output',str(out),'--size','32','--epochs','1','--batch-size','2','--workers','0','--accum','3','--device','cpu','--warmup','0','--no-augment']
     if reference_hw is not None:
         args += ['--reference-hw', *map(str, reference_hw)]
-    train_main(args)
+    if crops > 1:
+        teacher, initial = pair()
+        init_path = tmp_path / 'init.pt'
+        torch.save({'student': initial.state_dict(), 'step': 123}, init_path)
+        args += ['--images-per-sequence', str(crops)]
+        train_main(args + ['--init-from', str(init_path)])
+    else:
+        train_main(args)
     ck=torch.load(out/'last.pt',weights_only=True)
     assert ck['epoch']==1 and ck['step']==1 and (out/'best.pt').exists()
     train_main(args+['--resume',str(out/'last.pt')])
-    assert len((out/'metrics.jsonl').read_text().splitlines())==2
+    baseline, final = map(json.loads, (out/'metrics.jsonl').read_text().splitlines())
+    assert ('single_next_cos' in baseline) == ('single_next_cos' in final) == (crops > 1)
     monkeypatch.setattr("csd.model.load_dinov3", lambda *args: TinyViT())
     model = make_student("unused", "unused", "unused", out / "best.pt")
     assert model.reference_hw == reference_hw
